@@ -1,9 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { getValidRootDirectories } from '../roots-utils.js';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, realpathSync } from 'fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, realpathSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { pathToFileURL } from 'url';
 import type { Root } from '@modelcontextprotocol/sdk/types.js';
+
+const toFileUri = (filePath: string) => pathToFileURL(filePath).href;
 
 describe('getValidRootDirectories', () => {
   let testDir1: string;
@@ -32,7 +35,7 @@ describe('getValidRootDirectories', () => {
   describe('valid directory processing', () => {
     it('should process all URI formats and edge cases', async () => {
       const roots = [
-        { uri: `file://${testDir1}`, name: 'File URI' },
+        { uri: toFileUri(testDir1), name: 'File URI' },
         { uri: testDir2, name: 'Plain path' },
         { uri: testDir3 } // Plain path without name property
       ];
@@ -48,15 +51,42 @@ describe('getValidRootDirectories', () => {
     it('should normalize complex paths', async () => {
       const subDir = join(testDir1, 'subdir');
       mkdirSync(subDir);
-      
+
       const roots = [
-        { uri: `file://${testDir1}/./subdir/../subdir`, name: 'Complex Path' }
+        { uri: `${toFileUri(testDir1)}/./subdir/../subdir`, name: 'Complex Path' }
       ];
 
       const result = await getValidRootDirectories(roots);
 
       expect(result).toHaveLength(1);
       expect(result[0]).toBe(subDir);
+    });
+
+    it('keeps both original and resolved forms for roots that resolve differently', async (context) => {
+      const realDir = join(testDir1, 'real-root');
+      const aliasDir = join(testDir1, 'alias-root');
+      mkdirSync(realDir);
+
+      try {
+        symlinkSync(realDir, aliasDir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+          context.skip('symlink creation is not permitted in this environment');
+          return;
+        }
+        throw error;
+      }
+
+      const roots: Root[] = [
+        { uri: toFileUri(aliasDir), name: 'Symlink Root' }
+      ];
+
+      const result = await getValidRootDirectories(roots);
+      const resolvedDir = realpathSync(aliasDir);
+
+      expect(result).toContain(aliasDir);
+      expect(result).toContain(resolvedDir);
+      expect(result).toHaveLength(2);
     });
   });
 
@@ -66,9 +96,9 @@ describe('getValidRootDirectories', () => {
       const nonExistentDir = join(tmpdir(), 'non-existent-directory-12345');
       const invalidPath = '\0invalid\0path'; // Null bytes cause different error types
       const roots = [
-        { uri: `file://${testDir1}`, name: 'Valid Dir' },
-        { uri: `file://${nonExistentDir}`, name: 'Non-existent Dir' },
-        { uri: `file://${testFile}`, name: 'File Not Dir' },
+        { uri: toFileUri(testDir1), name: 'Valid Dir' },
+        { uri: toFileUri(nonExistentDir), name: 'Non-existent Dir' },
+        { uri: toFileUri(testFile), name: 'File Not Dir' },
         { uri: `file://${invalidPath}`, name: 'Invalid Path' }
       ];
 
